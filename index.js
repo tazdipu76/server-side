@@ -52,9 +52,11 @@ app.post("/api/jwt", (req, res) => {
   if (!email) {
     return res.status(400).json({ message: "Email is required for token." });
   }
-  const token = jwt.sign({ email, name: name || "Reader" }, JWT_SECRET, {
-    expiresIn: "7d",
-  });
+  const token = jwt.sign(
+    { email: String(email).trim().toLowerCase(), name: name || "Reader" },
+    JWT_SECRET,
+    { expiresIn: "7d" }
+  );
   return res.json({ token });
 });
 
@@ -79,14 +81,18 @@ app.get("/", (req, res) => {
   res.send("BookNook server is running.");
 });
 
-// 1. GET /books — get all books (public; supports ?limit=6&sort=newest&email=...)
+// 1. GET /books — get all books (public; supports ?limit=6&sort=newest&email=&category=&search=)
 app.get("/books", async (req, res) => {
   try {
+    if (!booksCollection) {
+      return res.status(503).json({ message: "Database not connected yet." });
+    }
+
     const { limit, sort, email, category, search } = req.query;
     const query = {};
 
-    if (email) {
-      query.addedByEmail = String(email);
+    if (email && String(email).trim() !== "") {
+      query.addedByEmail = String(email).trim().toLowerCase();
     }
     if (category && category !== "All") {
       query.category = String(category);
@@ -98,10 +104,12 @@ app.get("/books", async (req, res) => {
 
     let cursor = booksCollection.find(query);
     if (sort === "newest") {
-      cursor = cursor.sort({ createdAt: -1 });
+      cursor = cursor.sort({ createdAt: -1, _id: -1 });
     }
-    if (limit && Number(limit) > 0) {
-      cursor = cursor.limit(Number(limit));
+
+    const parsedLimit = Number(limit);
+    if (Number.isFinite(parsedLimit) && parsedLimit > 0) {
+      cursor = cursor.limit(Math.floor(parsedLimit));
     }
 
     const books = await cursor.toArray();
@@ -147,13 +155,25 @@ app.post("/books", verifyJWT, async (req, res) => {
     } = req.body;
 
     const copiesNum = Number(totalCopies);
-    if (!title || !author || !category || !image || !Number.isFinite(copiesNum) || copiesNum < 1) {
+    if (
+      !title ||
+      !author ||
+      !category ||
+      !image ||
+      !Number.isFinite(copiesNum) ||
+      copiesNum < 1
+    ) {
       return res.status(400).json({
-        message: "Title, author, category, image, and valid total copies (>= 1) are required.",
+        message:
+          "Title, author, category, image, and valid total copies (>= 1) are required.",
       });
     }
 
     const now = new Date();
+    const normalizedEmail = (addedByEmail || req.user?.email || "")
+      .trim()
+      .toLowerCase();
+
     const newBook = {
       title: String(title).trim(),
       author: String(author).trim(),
@@ -163,7 +183,7 @@ app.post("/books", verifyJWT, async (req, res) => {
       totalCopies: Math.floor(copiesNum),
       availableCopies: Math.floor(copiesNum),
       addedByName: addedByName || req.user?.name || "Reader",
-      addedByEmail: addedByEmail || req.user?.email,
+      addedByEmail: normalizedEmail,
       addedDate: now.toISOString().split("T")[0],
       createdAt: now,
     };
@@ -199,7 +219,8 @@ app.patch("/books/:id", verifyJWT, async (req, res) => {
     if (author !== undefined) updateFields.author = String(author).trim();
     if (category !== undefined) updateFields.category = String(category).trim();
     if (image !== undefined) updateFields.image = String(image).trim();
-    if (description !== undefined) updateFields.description = String(description).trim();
+    if (description !== undefined)
+      updateFields.description = String(description).trim();
 
     if (totalCopies !== undefined) {
       const nextTotal = Math.floor(Number(totalCopies));
@@ -251,7 +272,9 @@ app.delete("/books/:id", verifyJWT, async (req, res) => {
 app.post("/borrows", verifyJWT, async (req, res) => {
   try {
     const { bookId, userEmail, returnDate } = req.body;
-    const borrowerEmail = (userEmail || req.user?.email || "").trim().toLowerCase();
+    const borrowerEmail = (userEmail || req.user?.email || "")
+      .trim()
+      .toLowerCase();
 
     if (!bookId || !isValidObjectId(bookId) || !borrowerEmail) {
       return res.status(400).json({
@@ -259,18 +282,17 @@ app.post("/borrows", verifyJWT, async (req, res) => {
       });
     }
 
-    // Prevent borrowing the same book twice at the same time
     const alreadyBorrowed = await borrowsCollection.findOne({
       bookId: String(bookId),
       userEmail: borrowerEmail,
     });
     if (alreadyBorrowed) {
       return res.status(409).json({
-        message: "You have already borrowed this book and have not returned it yet.",
+        message:
+          "You have already borrowed this book and have not returned it yet.",
       });
     }
 
-    // Atomically decrement availableCopies only if > 0
     const updatedBook = await booksCollection.findOneAndUpdate(
       { _id: new ObjectId(bookId), availableCopies: { $gt: 0 } },
       { $inc: { availableCopies: -1 } },
