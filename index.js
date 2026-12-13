@@ -57,30 +57,21 @@ app.post("/api/jwt", (req, res) => {
     JWT_SECRET,
     { expiresIn: "7d" }
   );
-  console.log("[BACKEND /api/jwt] Generated token for:", email, "->", token);
   return res.json({ token });
 });
 
 // JWT verification middleware for protected routes
-// JWT verification middleware for protected routes
 function verifyJWT(req, res, next) {
   const authHeader = req.headers.authorization;
-  console.log(`[BACKEND ${req.method} ${req.originalUrl}] authHeader:`, authHeader);
-
   if (!authHeader || !authHeader.startsWith("Bearer ")) {
-    console.log("[BACKEND verifyJWT] Missing or invalid Bearer header");
     return res.status(401).json({ message: "Unauthorized: Missing token." });
   }
 
   const token = authHeader.split(" ")[1];
-  console.log("[BACKEND verifyJWT] Extracted token:", token);
-
   jwt.verify(token, JWT_SECRET, (err, decoded) => {
     if (err) {
-      console.log("[BACKEND verifyJWT] Verification failed:", err.message);
       return res.status(403).json({ message: "Forbidden: Invalid token." });
     }
-    console.log("[BACKEND verifyJWT] Decoded user:", decoded);
     req.user = decoded;
     next();
   });
