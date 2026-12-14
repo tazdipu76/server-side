@@ -1,3 +1,4 @@
+
 import express from "express";
 import cors from "cors";
 import jwt from "jsonwebtoken";
@@ -17,29 +18,46 @@ app.use(
 );
 app.use(express.json());
 
-if (!process.env.MONGODB_URI) {
-  console.error("Missing MONGODB_URI in environment variables.");
-  process.exit(1);
-}
+// ==========================================
+// MongoDB Connection
+// ==========================================
 
 const JWT_SECRET = process.env.JWT_SECRET || "booknook-dev-secret-change-me";
-const client = new MongoClient(process.env.MONGODB_URI);
+
+const client = new MongoClient(
+  process.env.MONGODB_URI || "mongodb://127.0.0.1:27017"
+);
 
 let db;
 let booksCollection;
 let borrowsCollection;
+let dbConnectionPromise;
 
-export async function connectToMongoDB() {
-  try {
-    await client.connect();
-    db = client.db(process.env.DB_NAME || "book-nook");
-    booksCollection = db.collection("books");
-    borrowsCollection = db.collection("borrows");
-    console.log("You successfully connected to MongoDB!");
-    return client;
-  } catch (err) {
-    console.error("MongoDB connection error:", err);
+async function connectToMongoDB() {
+  if (!process.env.MONGODB_URI) {
+    throw new Error("Missing MONGODB_URI in environment variables.");
   }
+
+  if (!dbConnectionPromise) {
+    dbConnectionPromise = client
+      .connect()
+      .then(() => {
+        db = client.db(process.env.DB_NAME || "book-nook");
+        booksCollection = db.collection("books");
+        borrowsCollection = db.collection("borrows");
+
+        console.log("You successfully connected to MongoDB!");
+
+        return client;
+      })
+      .catch((err) => {
+        dbConnectionPromise = null;
+        console.error("MongoDB connection error:", err);
+        throw err;
+      });
+  }
+
+  return dbConnectionPromise;
 }
 
 function isValidObjectId(id) {
@@ -49,29 +67,35 @@ function isValidObjectId(id) {
 // Optional helper to issue JWT for API calls
 app.post("/api/jwt", (req, res) => {
   const { email, name } = req.body || {};
+
   if (!email) {
     return res.status(400).json({ message: "Email is required for token." });
   }
+
   const token = jwt.sign(
     { email: String(email).trim().toLowerCase(), name: name || "Reader" },
     JWT_SECRET,
     { expiresIn: "7d" }
   );
+
   return res.json({ token });
 });
 
 // JWT verification middleware for protected routes
 function verifyJWT(req, res, next) {
   const authHeader = req.headers.authorization;
+
   if (!authHeader || !authHeader.startsWith("Bearer ")) {
     return res.status(401).json({ message: "Unauthorized: Missing token." });
   }
 
   const token = authHeader.split(" ")[1];
+
   jwt.verify(token, JWT_SECRET, (err, decoded) => {
     if (err) {
       return res.status(403).json({ message: "Forbidden: Invalid token." });
     }
+
     req.user = decoded;
     next();
   });
@@ -94,20 +118,24 @@ app.get("/books", async (req, res) => {
     if (email && String(email).trim() !== "") {
       query.addedByEmail = String(email).trim().toLowerCase();
     }
+
     if (category && category !== "All") {
       query.category = String(category);
     }
+
     if (search && String(search).trim() !== "") {
       const regex = new RegExp(String(search).trim(), "i");
       query.$or = [{ title: regex }, { author: regex }];
     }
 
     let cursor = booksCollection.find(query);
+
     if (sort === "newest") {
       cursor = cursor.sort({ createdAt: -1, _id: -1 });
     }
 
     const parsedLimit = Number(limit);
+
     if (Number.isFinite(parsedLimit) && parsedLimit > 0) {
       cursor = cursor.limit(Math.floor(parsedLimit));
     }
@@ -124,11 +152,13 @@ app.get("/books", async (req, res) => {
 app.get("/books/:id", async (req, res) => {
   try {
     const { id } = req.params;
+
     if (!isValidObjectId(id)) {
       return res.status(400).json({ message: "Invalid book ID." });
     }
 
     const book = await booksCollection.findOne({ _id: new ObjectId(id) });
+
     if (!book) {
       return res.status(404).json({ message: "Book not found." });
     }
@@ -155,6 +185,7 @@ app.post("/books", verifyJWT, async (req, res) => {
     } = req.body;
 
     const copiesNum = Number(totalCopies);
+
     if (
       !title ||
       !author ||
@@ -170,6 +201,7 @@ app.post("/books", verifyJWT, async (req, res) => {
     }
 
     const now = new Date();
+
     const normalizedEmail = (addedByEmail || req.user?.email || "")
       .trim()
       .toLowerCase();
@@ -189,6 +221,7 @@ app.post("/books", verifyJWT, async (req, res) => {
     };
 
     const result = await booksCollection.insertOne(newBook);
+
     return res.status(201).json({
       ...newBook,
       _id: result.insertedId,
@@ -203,11 +236,13 @@ app.post("/books", verifyJWT, async (req, res) => {
 app.patch("/books/:id", verifyJWT, async (req, res) => {
   try {
     const { id } = req.params;
+
     if (!isValidObjectId(id)) {
       return res.status(400).json({ message: "Invalid book ID." });
     }
 
     const existing = await booksCollection.findOne({ _id: new ObjectId(id) });
+
     if (!existing) {
       return res.status(404).json({ message: "Book not found." });
     }
@@ -219,16 +254,22 @@ app.patch("/books/:id", verifyJWT, async (req, res) => {
     if (author !== undefined) updateFields.author = String(author).trim();
     if (category !== undefined) updateFields.category = String(category).trim();
     if (image !== undefined) updateFields.image = String(image).trim();
-    if (description !== undefined)
+
+    if (description !== undefined) {
       updateFields.description = String(description).trim();
+    }
 
     if (totalCopies !== undefined) {
       const nextTotal = Math.floor(Number(totalCopies));
+
       if (!Number.isFinite(nextTotal) || nextTotal < 0) {
         return res.status(400).json({ message: "Invalid total copies." });
       }
+
       const diff = nextTotal - (existing.totalCopies ?? nextTotal);
+
       updateFields.totalCopies = nextTotal;
+
       updateFields.availableCopies = Math.max(
         0,
         (existing.availableCopies ?? nextTotal) + diff
@@ -241,6 +282,7 @@ app.patch("/books/:id", verifyJWT, async (req, res) => {
     );
 
     const updatedBook = await booksCollection.findOne({ _id: new ObjectId(id) });
+
     return res.json(updatedBook);
   } catch (err) {
     console.error("PATCH /books/:id error:", err);
@@ -252,11 +294,13 @@ app.patch("/books/:id", verifyJWT, async (req, res) => {
 app.delete("/books/:id", verifyJWT, async (req, res) => {
   try {
     const { id } = req.params;
+
     if (!isValidObjectId(id)) {
       return res.status(400).json({ message: "Invalid book ID." });
     }
 
     const result = await booksCollection.deleteOne({ _id: new ObjectId(id) });
+
     if (result.deletedCount === 0) {
       return res.status(404).json({ message: "Book not found." });
     }
@@ -272,6 +316,7 @@ app.delete("/books/:id", verifyJWT, async (req, res) => {
 app.post("/borrows", verifyJWT, async (req, res) => {
   try {
     const { bookId, userEmail, returnDate } = req.body;
+
     const borrowerEmail = (userEmail || req.user?.email || "")
       .trim()
       .toLowerCase();
@@ -286,6 +331,7 @@ app.post("/borrows", verifyJWT, async (req, res) => {
       bookId: String(bookId),
       userEmail: borrowerEmail,
     });
+
     if (alreadyBorrowed) {
       return res.status(409).json({
         message:
@@ -306,6 +352,7 @@ app.post("/borrows", verifyJWT, async (req, res) => {
     }
 
     const now = new Date();
+
     const defaultReturn = new Date(now.getTime() + 7 * 24 * 60 * 60 * 1000);
 
     const borrowRecord = {
@@ -321,6 +368,7 @@ app.post("/borrows", verifyJWT, async (req, res) => {
     };
 
     const insertResult = await borrowsCollection.insertOne(borrowRecord);
+
     return res.status(201).json({
       ...borrowRecord,
       _id: insertResult.insertedId,
@@ -358,6 +406,7 @@ app.get("/borrows", verifyJWT, async (req, res) => {
 app.delete("/borrows/:id", verifyJWT, async (req, res) => {
   try {
     const { id } = req.params;
+
     if (!isValidObjectId(id)) {
       return res.status(400).json({ message: "Invalid borrow record ID." });
     }
@@ -365,6 +414,7 @@ app.delete("/borrows/:id", verifyJWT, async (req, res) => {
     const borrowRecord = await borrowsCollection.findOne({
       _id: new ObjectId(id),
     });
+
     if (!borrowRecord) {
       return res.status(404).json({ message: "Borrow record not found." });
     }
@@ -389,8 +439,36 @@ app.delete("/borrows/:id", verifyJWT, async (req, res) => {
   }
 });
 
-connectToMongoDB().then(() => {
-  app.listen(port, () => {
-    console.log(`BookNook server listening on port ${port}`);
-  });
-});
+// ==========================================
+// Vercel Serverless Handler
+// ==========================================
+
+export default async function handler(req, res) {
+  try {
+    await connectToMongoDB();
+    return app(req, res);
+  } catch (err) {
+    console.error("Server initialization error:", err);
+
+    return res.status(500).json({
+      message: "Internal Server Error",
+    });
+  }
+}
+
+// ==========================================
+// Local Development Server
+// ==========================================
+
+if (!process.env.VERCEL) {
+  connectToMongoDB()
+    .then(() => {
+      app.listen(port, () => {
+        console.log(`BookNook server listening on port ${port}`);
+      });
+    })
+    .catch((err) => {
+      console.error("Failed to start BookNook server:", err);
+      process.exit(1);
+    });
+}
